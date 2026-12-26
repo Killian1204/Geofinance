@@ -19,6 +19,25 @@ function pctChange(curr, prev) {
   return (((curr.close - prev.close) / prev.close) * 100).toFixed(2);
 }
 
+function realizedVolatilityPct(items, windowSize) {
+  if (!Array.isArray(items) || items.length <= windowSize) return null;
+  const slice = items.slice(-(windowSize + 1));
+  const returns = [];
+  for (let i = 1; i < slice.length; i++) {
+    const prev = slice[i - 1].close;
+    const curr = slice[i].close;
+    if (prev > 0 && curr > 0) {
+      returns.push(Math.log(curr / prev));
+    }
+  }
+  if (returns.length < 2) return null;
+  const mean = returns.reduce((acc, r) => acc + r, 0) / returns.length;
+  const variance =
+    returns.reduce((acc, r) => acc + (r - mean) ** 2, 0) / (returns.length - 1);
+  const annualized = Math.sqrt(variance) * Math.sqrt(252) * 100;
+  return annualized.toFixed(1);
+}
+
 export default function App() {
   const [commodities, setCommodities] = useState([]);
   const [symbol, setSymbol] = useState("BRENT");
@@ -72,6 +91,9 @@ export default function App() {
   const change5d = pctChange(latest, prev5d);
   const change20d = pctChange(latest, prev20d);
 
+  const vol5d = realizedVolatilityPct(prices, 5);
+  const vol20d = realizedVolatilityPct(prices, 20);
+
   const mm20Diff =
     latest && latest.mm20
       ? (((latest.close - latest.mm20) / latest.mm20) * 100).toFixed(2)
@@ -86,7 +108,7 @@ export default function App() {
         <div className="brand">
           <Activity size={20} />
           <h1>geofinance</h1>
-          <span className="badge">Dashboard v0.2</span>
+          <span className="badge">Dashboard v0.3</span>
         </div>
 
         <div className="selector">
@@ -124,15 +146,14 @@ export default function App() {
             </div>
 
             <div className="kpi-card">
-              <span className="kpi-label">SMA 20</span>
+              <span className="kpi-label">SMA 20 & Volatility</span>
               <strong className="kpi-value">
                 {latest && latest.mm20 ? latest.mm20.toFixed(2) : "—"}
               </strong>
-              {mm20Diff !== null && (
-                <span className={Number(mm20Diff) >= 0 ? "kpi-delta up" : "kpi-delta down"}>
-                  Spread: {formatDelta(mm20Diff)}
-                </span>
-              )}
+              <span className="kpi-sub">
+                {mm20Diff !== null ? `Spread: ${formatDelta(mm20Diff)} · ` : ""}
+                Vol 5D: {vol5d ? `${vol5d}%` : "—"} · 20D: {vol20d ? `${vol20d}%` : "—"}
+              </span>
             </div>
 
             <div className="kpi-card">
@@ -235,11 +256,11 @@ export default function App() {
                 aria-label="Filter by theme"
               >
                 <option value="">All themes</option>
-                <option value="energie">Energy</option>
-                <option value="geopolitique">Geopolitics</option>
-                <option value="taux_macro">Macro / Rates</option>
-                <option value="meteo_offre">Weather / Supply</option>
-                <option value="autre">Other</option>
+                <option value="energy">Energy</option>
+                <option value="geopolitics">Geopolitics</option>
+                <option value="macro_rates">Macro / Rates</option>
+                <option value="weather_supply">Weather / Supply</option>
+                <option value="other">Other</option>
               </select>
 
               <select
@@ -249,9 +270,9 @@ export default function App() {
                 aria-label="Filter by impact"
               >
                 <option value="">All impacts</option>
-                <option value="fort">High</option>
-                <option value="moyen">Medium</option>
-                <option value="faible">Low</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
               </select>
             </div>
           </div>
