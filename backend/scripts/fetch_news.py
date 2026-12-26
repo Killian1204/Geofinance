@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -42,13 +43,46 @@ def init_news_table(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def classify_article(client: Optional[genai.Client], title: str, snippet: str) -> dict:
-    fallback = {
-        "summary": snippet[:240].strip() or title,
-        "theme": "autre",
-        "impact": "faible",
-        "commodities": [],
+def heuristic_classify(title: str, snippet: str) -> dict:
+    text = f"{title} {snippet}".lower()
+    summary = re.sub(r"\s+", " ", (snippet or title)).strip()[:240]
+
+    commodities = []
+    if re.search(r"\b(brent|oil|crude|opec|refinery|pipeline)\b", text):
+        commodities.append("BRENT")
+    if re.search(r"\b(gold|bullion|safe[- ]haven|central bank)\b", text):
+        commodities.append("GOLD")
+    if re.search(r"\b(lng|natural gas|natgas|gas pipeline|power grid)\b", text):
+        commodities.append("NATGAS")
+
+    if re.search(r"\b(flood|floods|storm|storms|freeze|drought|hurricane|outage|power)\b", text):
+        theme = "meteo_offre"
+    elif re.search(r"\b(war|missile|ceasefire|sanctions|attack|coup|military|geopolitic|tariff|trade war)\b", text):
+        theme = "geopolitique"
+    elif re.search(r"\b(fed|rate|rates|inflation|yield|treasury|economy|economic|cash|recession)\b", text):
+        theme = "taux_macro"
+    elif commodities:
+        theme = "energie"
+    else:
+        theme = "autre"
+
+    if re.search(r"\b(killed|dead|missile|war|trade war|chaos|outage|sanctions)\b", text):
+        impact = "fort"
+    elif theme != "autre" or commodities:
+        impact = "moyen"
+    else:
+        impact = "faible"
+
+    return {
+        "summary": summary or title,
+        "theme": theme,
+        "impact": impact,
+        "commodities": commodities,
     }
+
+
+def classify_article(client: Optional[genai.Client], title: str, snippet: str) -> dict:
+    fallback = heuristic_classify(title, snippet)
     if client is None:
         return fallback
 
@@ -86,8 +120,8 @@ def classify_article(client: Optional[genai.Client], title: str, snippet: str) -
         data = json.loads(response.text)
         return {
             "summary": str(data.get("summary") or fallback["summary"])[:400],
-            "theme": data.get("theme") if data.get("theme") in ALLOWED_THEMES else "autre",
-            "impact": data.get("impact") if data.get("impact") in ALLOWED_IMPACTS else "faible",
+            "theme": data.get("theme") if data.get("theme") in ALLOWED_THEMES else fallback["theme"],
+            "impact": data.get("impact") if data.get("impact") in ALLOWED_IMPACTS else fallback["impact"],
             "commodities": [
                 c for c in (data.get("commodities") or []) if c in ALLOWED_COMMODITIES
             ],
@@ -101,7 +135,7 @@ def fetch_and_store_news(limit_per_feed: int = 8) -> None:
     api_key = os.getenv("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key) if api_key else None
     if client is None:
-        print("[INFO] GEMINI_API_KEY absente : mode fallback sans classification IA.")
+        print("[INFO] GEMINI_API_KEY absente : mode fallback heuristique.")
 
     conn = sqlite3.connect(DB_PATH)
     init_news_table(conn)

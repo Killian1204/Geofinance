@@ -14,12 +14,18 @@ import "./App.css";
 
 const API_BASE = "http://127.0.0.1:8000";
 
+function pctChange(curr, prev) {
+  if (!curr || !prev || !prev.close) return null;
+  return (((curr.close - prev.close) / prev.close) * 100).toFixed(2);
+}
+
 export default function App() {
   const [commodities, setCommodities] = useState([]);
   const [symbol, setSymbol] = useState("BRENT");
   const [prices, setPrices] = useState([]);
   const [news, setNews] = useState([]);
   const [themeFilter, setThemeFilter] = useState("");
+  const [impactFilter, setImpactFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -32,7 +38,7 @@ export default function App() {
           setSymbol(data[0].symbol);
         }
       })
-      .catch(() => setError("Impossible de contacter l'API FastAPI (port 8000)."));
+      .catch(() => setError("Unable to reach the FastAPI backend (port 8000)."));
   }, []);
 
   useEffect(() => {
@@ -41,50 +47,61 @@ export default function App() {
     fetch(`${API_BASE}/api/prices/${symbol}?limit=120`)
       .then((res) => res.json())
       .then((data) => setPrices(data.items || []))
-      .catch(() => setError(`Erreur lors du chargement de ${symbol}.`))
+      .catch(() => setError(`Failed to load ${symbol} prices.`))
       .finally(() => setLoading(false));
   }, [symbol]);
 
   useEffect(() => {
-    const query = themeFilter ? `?theme=${themeFilter}` : "";
-    fetch(`${API_BASE}/api/news${query}`)
+    const params = new URLSearchParams();
+    if (themeFilter) params.set("theme", themeFilter);
+    if (impactFilter) params.set("impact", impactFilter);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+
+    fetch(`${API_BASE}/api/news${qs}`)
       .then((res) => res.json())
       .then((data) => setNews(Array.isArray(data) ? data : []))
       .catch(() => {});
-  }, [themeFilter]);
+  }, [themeFilter, impactFilter]);
 
   const latest = prices.length > 0 ? prices[prices.length - 1] : null;
-  const previous = prices.length > 1 ? prices[prices.length - 2] : null;
-  const changePct =
-    latest && previous && previous.close
-      ? (((latest.close - previous.close) / previous.close) * 100).toFixed(2)
-      : null;
+  const prev1d = prices.length > 1 ? prices[prices.length - 2] : null;
+  const prev5d = prices.length > 5 ? prices[prices.length - 6] : null;
+  const prev20d = prices.length > 20 ? prices[prices.length - 21] : null;
+
+  const change1d = pctChange(latest, prev1d);
+  const change5d = pctChange(latest, prev5d);
+  const change20d = pctChange(latest, prev20d);
+
   const mm20Diff =
     latest && latest.mm20
       ? (((latest.close - latest.mm20) / latest.mm20) * 100).toFixed(2)
       : null;
+
+  const formatDelta = (val) =>
+    val === null ? "—" : `${Number(val) >= 0 ? "+" : ""}${val}%`;
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">
           <Activity size={20} />
-          <h1>géofinance</h1>
-          <span className="badge">Dashboard v0.1</span>
+          <h1>geofinance</h1>
+          <span className="badge">Dashboard v0.2</span>
         </div>
 
         <div className="selector">
-          {(commodities.length > 0 ? commodities : [{ symbol: "BRENT" }, { symbol: "GOLD" }, { symbol: "NATGAS" }]).map(
-            (c) => (
-              <button
-                key={c.symbol}
-                className={symbol === c.symbol ? "tab active" : "tab"}
-                onClick={() => setSymbol(c.symbol)}
-              >
-                {c.symbol}
-              </button>
-            )
-          )}
+          {(commodities.length > 0
+            ? commodities
+            : [{ symbol: "BRENT" }, { symbol: "GOLD" }, { symbol: "NATGAS" }]
+          ).map((c) => (
+            <button
+              key={c.symbol}
+              className={symbol === c.symbol ? "tab active" : "tab"}
+              onClick={() => setSymbol(c.symbol)}
+            >
+              {c.symbol}
+            </button>
+          ))}
         </div>
       </header>
 
@@ -94,27 +111,26 @@ export default function App() {
         <section className="main-panel">
           <div className="kpi-grid">
             <div className="kpi-card">
-              <span className="kpi-label">Dernier cours ({symbol})</span>
+              <span className="kpi-label">Latest close ({symbol})</span>
               <strong className="kpi-value">
                 {latest ? latest.close.toFixed(2) : "—"}
               </strong>
-              {changePct !== null && (
-                <span className={Number(changePct) >= 0 ? "kpi-delta up" : "kpi-delta down"}>
-                  {Number(changePct) >= 0 ? "+" : ""}
-                  {changePct}%
+              {change1d !== null && (
+                <span className={Number(change1d) >= 0 ? "kpi-delta up" : "kpi-delta down"}>
+                  1D: {formatDelta(change1d)} · 5D: {formatDelta(change5d)} · 20D:{" "}
+                  {formatDelta(change20d)}
                 </span>
               )}
             </div>
 
             <div className="kpi-card">
-              <span className="kpi-label">MM20</span>
+              <span className="kpi-label">SMA 20</span>
               <strong className="kpi-value">
                 {latest && latest.mm20 ? latest.mm20.toFixed(2) : "—"}
               </strong>
               {mm20Diff !== null && (
                 <span className={Number(mm20Diff) >= 0 ? "kpi-delta up" : "kpi-delta down"}>
-                  Écart : {Number(mm20Diff) >= 0 ? "+" : ""}
-                  {mm20Diff}%
+                  Spread: {formatDelta(mm20Diff)}
                 </span>
               )}
             </div>
@@ -126,17 +142,17 @@ export default function App() {
               </strong>
               <span className="kpi-sub">
                 {latest?.rsi14 >= 70
-                  ? "Zone de surachat"
+                  ? "Overbought"
                   : latest?.rsi14 <= 30
-                  ? "Zone de survente"
-                  : "Zone neutre"}
+                  ? "Oversold"
+                  : "Neutral"}
               </span>
             </div>
           </div>
 
           <div className="chart-card">
             <div className="card-header">
-              <h2>Cours & Moyenne mobile (MM20)</h2>
+              <h2>Price & 20-Day Moving Average (SMA20)</h2>
               {loading && <RefreshCw size={16} className="spin" />}
             </div>
             <div className="chart-box">
@@ -146,10 +162,28 @@ export default function App() {
                   <XAxis dataKey="date" tick={{ fill: "#8b949e", fontSize: 11 }} minTickGap={30} />
                   <YAxis domain={["auto", "auto"]} tick={{ fill: "#8b949e", fontSize: 11 }} />
                   <Tooltip
-                    contentStyle={{ background: "#11161f", border: "1px solid #2b3242", borderRadius: 8 }}
+                    contentStyle={{
+                      background: "#11161f",
+                      border: "1px solid #2b3242",
+                      borderRadius: 8,
+                    }}
                   />
-                  <Line type="monotone" dataKey="close" stroke="#58a6ff" dot={false} strokeWidth={2} name="Clôture" />
-                  <Line type="monotone" dataKey="mm20" stroke="#f59e0b" dot={false} strokeWidth={1.6} name="MM20" />
+                  <Line
+                    type="monotone"
+                    dataKey="close"
+                    stroke="#58a6ff"
+                    dot={false}
+                    strokeWidth={2}
+                    name="Close"
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="mm20"
+                    stroke="#f59e0b"
+                    dot={false}
+                    strokeWidth={1.6}
+                    name="SMA20"
+                  />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -166,11 +200,22 @@ export default function App() {
                   <XAxis dataKey="date" tick={{ fill: "#8b949e", fontSize: 11 }} minTickGap={30} />
                   <YAxis domain={[0, 100]} tick={{ fill: "#8b949e", fontSize: 11 }} />
                   <Tooltip
-                    contentStyle={{ background: "#11161f", border: "1px solid #2b3242", borderRadius: 8 }}
+                    contentStyle={{
+                      background: "#11161f",
+                      border: "1px solid #2b3242",
+                      borderRadius: 8,
+                    }}
                   />
                   <ReferenceLine y={70} stroke="#ef4444" strokeDasharray="4 4" />
                   <ReferenceLine y={30} stroke="#22c55e" strokeDasharray="4 4" />
-                  <Line type="monotone" dataKey="rsi14" stroke="#a78bfa" dot={false} strokeWidth={2} name="RSI14" />
+                  <Line
+                    type="monotone"
+                    dataKey="rsi14"
+                    stroke="#a78bfa"
+                    dot={false}
+                    strokeWidth={2}
+                    name="RSI14"
+                  />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -180,25 +225,40 @@ export default function App() {
         <aside className="news-panel">
           <div className="card-header">
             <h2>
-              <Newspaper size={18} /> Actualités
+              <Newspaper size={18} /> News ({news.length})
             </h2>
-            <select
-              value={themeFilter}
-              onChange={(e) => setThemeFilter(e.target.value)}
-              className="filter-select"
-            >
-              <option value="">Tous les thèmes</option>
-              <option value="energie">Énergie</option>
-              <option value="geopolitique">Géopolitique</option>
-              <option value="taux_macro">Macro / Taux</option>
-              <option value="meteo_offre">Météo / Offre</option>
-              <option value="autre">Autre</option>
-            </select>
+            <div style={{ display: "flex", gap: 6 }}>
+              <select
+                value={themeFilter}
+                onChange={(e) => setThemeFilter(e.target.value)}
+                className="filter-select"
+                aria-label="Filter by theme"
+              >
+                <option value="">All themes</option>
+                <option value="energie">Energy</option>
+                <option value="geopolitique">Geopolitics</option>
+                <option value="taux_macro">Macro / Rates</option>
+                <option value="meteo_offre">Weather / Supply</option>
+                <option value="autre">Other</option>
+              </select>
+
+              <select
+                value={impactFilter}
+                onChange={(e) => setImpactFilter(e.target.value)}
+                className="filter-select"
+                aria-label="Filter by impact"
+              >
+                <option value="">All impacts</option>
+                <option value="fort">High</option>
+                <option value="moyen">Medium</option>
+                <option value="faible">Low</option>
+              </select>
+            </div>
           </div>
 
           <div className="news-list">
             {news.length === 0 ? (
-              <p className="empty">Aucun article trouvé.</p>
+              <p className="empty">No articles match these filters.</p>
             ) : (
               news.map((item) => (
                 <article key={item.id} className="news-card">
@@ -210,7 +270,7 @@ export default function App() {
                   <h3>{item.title}</h3>
                   <p>{item.summary}</p>
                   <a href={item.url} target="_blank" rel="noreferrer" className="read-link">
-                    Lire l'article <ExternalLink size={12} />
+                    Read article <ExternalLink size={12} />
                   </a>
                 </article>
               ))
