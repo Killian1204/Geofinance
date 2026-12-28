@@ -1,15 +1,19 @@
 import json
 import sqlite3
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+try:
+    from backend.alerts import compute_geopolitical_spike
+except ImportError:
+    from alerts import compute_geopolitical_spike
+
 DB_PATH = Path(__file__).resolve().parent / "geofinance.db"
 
-app = FastAPI(title="géofinance API", version="0.2.0")
+app = FastAPI(title="géofinance API", version="0.4.0")
 
-# Autorise le futur frontend React (Vite tourne sur le port 5173)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -28,6 +32,19 @@ def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {row["name"] for row in rows}
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
 
 
 @app.get("/api/health")
@@ -57,13 +74,68 @@ def list_commodities() -> List[dict]:
 
 
 @app.get("/api/prices/{symbol}")
-def get_prices(symbol: str, limit: int = Query(default=120, ge=1, le=1000)) -> dict:
+def get_prices(
+    symbol: str,
+    timeframe: str = Query(default="1d", pattern="^(1m|5m|15m|1h|4h|1d)$"),
+    limit: int = Query(default=240, ge=1, le=2000),
+) -> dict:
     normalized = symbol.upper()
     conn = get_connection()
     try:
+        if timeframe != "1d":
+            if not _table_exists(conn, "prices_intraday"):
+                return {
+                    "symbol": normalized,
+                    "timeframe": timeframe,
+                    "unsupported_timeframe": True,
+                    "count": 0,
+                    "items": [],
+                }
+
+            rows = conn.execute(
+                """
+                SELECT ts, datetime_utc, open, high, low, close, volume
+                FROM prices_intraday
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY ts DESC
+                LIMIT ?
+                """,
+                (normalized, timeframe, limit),
+            ).fetchall()
+
+            if not rows:
+                return {
+                    "symbol": normalized,
+                    "timeframe": timeframe,
+                    "unsupported_timeframe": True,
+                    "count": 0,
+                    "items": [],
+                }
+
+            items: list[dict[str, Any]] = []
+            for row in reversed(rows):
+                item = dict(row)
+                item["time"] = int(item["ts"])
+                item["date"] = item["datetime_utc"]
+                items.append(item)
+
+            return {
+                "symbol": normalized,
+                "timeframe": timeframe,
+                "unsupported_timeframe": False,
+                "count": len(items),
+                "items": items,
+            }
+
+        cols = _table_columns(conn, "commodity_prices")
+        select_cols = ["date"]
+        for col in ("open", "high", "low", "close", "volume", "mm20", "rsi14"):
+            if col in cols:
+                select_cols.append(col)
+
         rows = conn.execute(
-            """
-            SELECT date, close, mm20, rsi14
+            f"""
+            SELECT {", ".join(select_cols)}
             FROM commodity_prices
             WHERE symbol = ?
             ORDER BY date DESC
@@ -77,9 +149,21 @@ def get_prices(symbol: str, limit: int = Query(default=120, ge=1, le=1000)) -> d
     if not rows:
         raise HTTPException(status_code=404, detail=f"Symbole inconnu : {normalized}")
 
-    items = [dict(row) for row in reversed(rows)]
+    items = []
+    for row in reversed(rows):
+        item = dict(row)
+        close_val = item.get("close")
+        if close_val is not None:
+            item.setdefault("open", close_val)
+            item.setdefault("high", close_val)
+            item.setdefault("low", close_val)
+        item["time"] = item["date"]
+        items.append(item)
+
     return {
         "symbol": normalized,
+        "timeframe": timeframe,
+        "unsupported_timeframe": False,
         "count": len(items),
         "items": items,
     }
@@ -94,10 +178,7 @@ def list_news(
 ) -> List[dict]:
     conn = get_connection()
     try:
-        table_exists = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='news_articles'"
-        ).fetchone()
-        if not table_exists:
+        if not _table_exists(conn, "news_articles"):
             return []
 
         query = """
@@ -130,3 +211,39 @@ def list_news(
         item["commodities"] = commodities
         results.append(item)
     return results
+
+
+@app.get("/api/alerts")
+def get_alerts(
+    threshold: int = Query(default=3, ge=1, le=100),
+    window_hours: int = Query(default=24, ge=1, le=168),
+    geopolitics_only: bool = False,
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> dict:
+    conn = get_connection()
+    try:
+        if not _table_exists(conn, "news_articles"):
+            articles = []
+        else:
+            cols = _table_columns(conn, "news_articles")
+            date_col = "published_at" if "published_at" in cols else "published"
+            rows = conn.execute(
+                f"""
+                SELECT title, summary, theme, impact, {date_col} AS published_at
+                FROM news_articles
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            articles = [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+    spike = compute_geopolitical_spike(
+        articles=articles,
+        threshold=threshold,
+        window_hours=window_hours,
+        geopolitics_only=geopolitics_only,
+    )
+    return {"alerts": [spike]}

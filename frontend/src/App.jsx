@@ -1,3 +1,4 @@
+import CandlestickChart from "./CandlestickChart";
 import { useEffect, useMemo, useState } from "react";
 import {
   ResponsiveContainer,
@@ -9,10 +10,11 @@ import {
   CartesianGrid,
   ReferenceLine,
 } from "recharts";
-import { Activity, Newspaper, ExternalLink, RefreshCw } from "lucide-react";
+import { Activity, Newspaper, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
 import "./App.css";
 
 const API_BASE = "http://127.0.0.1:8000";
+const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"];
 
 function pctChange(curr, prev) {
   if (!curr || !prev || !prev.close) return null;
@@ -41,55 +43,56 @@ function realizedVolatilityPct(items, windowSize) {
 export default function App() {
   const [commodities, setCommodities] = useState([]);
   const [symbol, setSymbol] = useState("BRENT");
+  const [timeframe, setTimeframe] = useState("1d");
+  const [unsupportedTimeframe, setUnsupportedTimeframe] = useState(false);
   const [prices, setPrices] = useState([]);
   const [news, setNews] = useState([]);
+  const [alertSpike, setAlertSpike] = useState(null);
   const [themeFilter, setThemeFilter] = useState("");
   const [impactFilter, setImpactFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-const [sortBy, setSortBy] = useState("date_desc"); // "date_desc" | "impact_desc"
+  const [sortBy, setSortBy] = useState("date_desc");
 
-const impactRank = { high: 3, medium: 2, low: 1 };
+  const impactRank = { high: 3, medium: 2, low: 1 };
 
-const filteredNews = useMemo(() => {
-  const q = search.trim().toLowerCase();
-  return [...news]
-    .filter((item) => {
-      const matchTheme = !themeFilter || item.theme === themeFilter;
-      const matchImpact = !impactFilter || item.impact === impactFilter;
-      const matchQuery =
-        !q ||
-        item.title?.toLowerCase().includes(q) ||
-        item.summary?.toLowerCase().includes(q);
-      return matchTheme && matchImpact && matchQuery;
-    })
-    .sort((a, b) => {
-      if (sortBy === "impact_desc") {
-        return (impactRank[b.impact] || 0) - (impactRank[a.impact] || 0);
-      }
-      return new Date(b.published_at) - new Date(a.published_at);
-    });
-}, [news, themeFilter, impactFilter, search, sortBy]);
+  const filteredNews = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...news]
+      .filter((item) => {
+        const matchTheme = !themeFilter || item.theme === themeFilter;
+        const matchImpact = !impactFilter || item.impact === impactFilter;
+        const matchQuery =
+          !q ||
+          item.title?.toLowerCase().includes(q) ||
+          item.summary?.toLowerCase().includes(q);
+        return matchTheme && matchImpact && matchQuery;
+      })
+      .sort((a, b) => {
+        if (sortBy === "impact_desc") {
+          return (impactRank[b.impact] || 0) - (impactRank[a.impact] || 0);
+        }
+        return new Date(b.published_at || b.published) - new Date(a.published_at || a.published);
+      });
+  }, [news, themeFilter, impactFilter, search, sortBy]);
 
-
-function exportPricesCsv(symbol, rows) {
-  const headers = ["date", "close", "sma20", "rsi14", "vol_5d", "vol_20d"];
-  const lines = [
-    headers.join(","),
-    ...rows.map((r) =>
-      headers.map((h) => JSON.stringify(r[h] ?? "")).join(",")
-    ),
-  ];
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${symbol.toLowerCase()}_metrics.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
+  function exportPricesCsv(sym, rows) {
+    const headers = ["date", "open", "high", "low", "close", "mm20", "rsi14"];
+    const lines = [
+      headers.join(","),
+      ...rows.map((r) =>
+        headers.map((h) => JSON.stringify(r[h] ?? "")).join(",")
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${sym.toLowerCase()}_${timeframe}_metrics.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   useEffect(() => {
     fetch(`${API_BASE}/api/commodities`)
@@ -106,12 +109,15 @@ function exportPricesCsv(symbol, rows) {
   useEffect(() => {
     setLoading(true);
     setError("");
-    fetch(`${API_BASE}/api/prices/${symbol}?limit=120`)
+    fetch(`${API_BASE}/api/prices/${symbol}?timeframe=${timeframe}&limit=240`)
       .then((res) => res.json())
-      .then((data) => setPrices(data.items || []))
+      .then((data) => {
+        setUnsupportedTimeframe(Boolean(data.unsupported_timeframe));
+        setPrices(data.items ?? data.prices ?? []);
+      })
       .catch(() => setError(`Failed to load ${symbol} prices.`))
       .finally(() => setLoading(false));
-  }, [symbol]);
+  }, [symbol, timeframe]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -124,6 +130,16 @@ function exportPricesCsv(symbol, rows) {
       .then((data) => setNews(Array.isArray(data) ? data : []))
       .catch(() => {});
   }, [themeFilter, impactFilter]);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/alerts?threshold=3&window_hours=24`)
+      .then((res) => res.json())
+      .then((data) => {
+        const first = Array.isArray(data?.alerts) ? data.alerts[0] : null;
+        setAlertSpike(first);
+      })
+      .catch(() => {});
+  }, [news.length]);
 
   const latest = prices.length > 0 ? prices[prices.length - 1] : null;
   const prev1d = prices.length > 1 ? prices[prices.length - 2] : null;
@@ -147,23 +163,22 @@ function exportPricesCsv(symbol, rows) {
 
   return (
     <div className="app">
-
       <header className="topbar">
         <div className="brand">
           <Activity size={20} />
           <h1>geofinance</h1>
-          <span className="badge">Dashboard v0.3</span>
+          <span className="badge">Dashboard v0.4</span>
         </div>
 
-        <div className="selector"> 
-             <button
-        type="button"
-        className="btn"
-        onClick={() => exportPricesCsv(symbol, prices)}
-        disabled={!prices?.length}
-      >
-        Export CSV
-      </button>
+        <div className="selector">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => exportPricesCsv(symbol, prices)}
+            disabled={!prices?.length}
+          >
+            Export CSV
+          </button>
           {(commodities.length > 0
             ? commodities
             : [{ symbol: "BRENT" }, { symbol: "GOLD" }, { symbol: "NATGAS" }]
@@ -178,6 +193,17 @@ function exportPricesCsv(symbol, rows) {
           ))}
         </div>
       </header>
+
+      {alertSpike && (
+        <div className={`alert-banner ${alertSpike.triggered ? "alert-active" : "alert-calm"}`}>
+          <AlertTriangle size={16} />
+          <span>
+            {alertSpike.triggered
+              ? `Geopolitical spike detected (${alertSpike.count ?? alertSpike.hits ?? "alert"} events / ${alertSpike.window_hours ?? 24}h)`
+              : `No geopolitical spike (${alertSpike.count ?? 0} events / ${alertSpike.window_hours ?? 24}h)`}
+          </span>
+        </div>
+      )}
 
       {error && <div className="error-banner">{error}</div>}
 
@@ -225,40 +251,31 @@ function exportPricesCsv(symbol, rows) {
 
           <div className="chart-card">
             <div className="card-header">
-              <h2>Price & 20-Day Moving Average (SMA20)</h2>
-              {loading && <RefreshCw size={16} className="spin" />}
+              <h2>Candlesticks ({symbol} · {timeframe})</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div className="timeframe-bar">
+                  {TIMEFRAMES.map((tf) => (
+                    <button
+                      key={tf}
+                      type="button"
+                      className={timeframe === tf ? "tab active" : "tab"}
+                      onClick={() => setTimeframe(tf)}
+                    >
+                      {tf}
+                    </button>
+                  ))}
+                </div>
+                {loading && <RefreshCw size={16} className="spin" />}
+              </div>
             </div>
             <div className="chart-box">
-              <ResponsiveContainer width="100%" height={280}>
-                <LineChart data={prices}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#232936" />
-                  <XAxis dataKey="date" tick={{ fill: "#8b949e", fontSize: 11 }} minTickGap={30} />
-                  <YAxis domain={["auto", "auto"]} tick={{ fill: "#8b949e", fontSize: 11 }} />
-                  <Tooltip
-                    contentStyle={{
-                      background: "#11161f",
-                      border: "1px solid #2b3242",
-                      borderRadius: 8,
-                    }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="close"
-                    stroke="#58a6ff"
-                    dot={false}
-                    strokeWidth={2}
-                    name="Close"
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="mm20"
-                    stroke="#f59e0b"
-                    dot={false}
-                    strokeWidth={1.6}
-                    name="SMA20"
-                  />
-                </LineChart>
-              </ResponsiveContainer>
+              {unsupportedTimeframe ? (
+                <p className="empty">
+                  Intraday data ({timeframe}) is not available yet. Run fetch_intraday.py or switch to 1d.
+                </p>
+              ) : (
+                <CandlestickChart rows={prices} height={340} />
+              )}
             </div>
           </div>
 
@@ -329,35 +346,26 @@ function exportPricesCsv(symbol, rows) {
             </div>
           </div>
 
-                <div className="news-toolbar">
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search news..."
-        />
+          <div className="news-toolbar">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search news..."
+            />
 
-        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-          <option value="date_desc">Newest first</option>
-          <option value="impact_desc">Highest impact</option>
-        </select>
-      </div>
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+              <option value="date_desc">Newest first</option>
+              <option value="impact_desc">Highest impact</option>
+            </select>
+          </div>
 
-      <div className="news-list">
-        {filteredNews.length === 0 ? (
-          <p className="empty">No articles match these filters.</p>
-        ) : (
-          filteredNews.map((item) => (
-            <article key={item.id} className="news-card">
-              <div className="news-meta">
-                <span className="pill">{item.theme}</span>
-                <span className={`pill impact-${item.impact}`}>{item.impact}</span>
-                <span className="source">{item.source}</span>
-              </div>
-              <h3>{item.title}</h3>
-              <p>{item.summary}</p>
-              {/* garde la suite de ta carte (ex. lien Read more) */}
-
+          <div className="news-list">
+            {filteredNews.length === 0 ? (
+              <p className="empty">No articles match these filters.</p>
+            ) : (
+              filteredNews.map((item) => (
+                <article key={item.id} className="news-card">
                   <div className="news-meta">
                     <span className="pill">{item.theme}</span>
                     <span className={`pill impact-${item.impact}`}>{item.impact}</span>

@@ -25,6 +25,16 @@ def compute_rsi(closes: pd.Series, period: int = 14) -> pd.Series:
     return 100 - (100 / (1 + rs))
 
 
+def _ensure_ohlc_columns(conn: sqlite3.Connection) -> None:
+    existing = {
+        row[1] for row in conn.execute("PRAGMA table_info(commodity_prices)").fetchall()
+    }
+    for col in ("open", "high", "low", "volume"):
+        if col not in existing:
+            conn.execute(f"ALTER TABLE commodity_prices ADD COLUMN {col} REAL")
+    conn.commit()
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -32,7 +42,11 @@ def init_db(conn: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             symbol TEXT NOT NULL,
             date TEXT NOT NULL,
+            open REAL,
+            high REAL,
+            low REAL,
             close REAL NOT NULL,
+            volume REAL,
             mm20 REAL,
             rsi14 REAL,
             UNIQUE(symbol, date)
@@ -40,6 +54,22 @@ def init_db(conn: sqlite3.Connection) -> None:
         """
     )
     conn.commit()
+    _ensure_ohlc_columns(conn)
+
+
+def _extract_col(data: pd.DataFrame, name: str) -> pd.Series:
+    if isinstance(data.columns, pd.MultiIndex):
+        if name in data.columns.get_level_values(0):
+            col = data[name]
+            if isinstance(col, pd.DataFrame):
+                col = col.iloc[:, 0]
+            return col
+    if name in data.columns:
+        col = data[name]
+        if isinstance(col, pd.DataFrame):
+            col = col.iloc[:, 0]
+        return col
+    return pd.Series(dtype="float64")
 
 
 def fetch_and_store() -> None:
@@ -47,26 +77,59 @@ def fetch_and_store() -> None:
     init_db(conn)
 
     for symbol, ticker in COMMODITIES.items():
-        data = yf.download(ticker, period="6mo", interval="1d", auto_adjust=True, progress=False)
+        data = yf.download(
+            ticker,
+            period="6mo",
+            interval="1d",
+            auto_adjust=True,
+            progress=False,
+        )
         if data.empty:
             print(f"[WARN] Aucune donnée pour {symbol} ({ticker})")
             continue
 
-        closes = data["Close"].squeeze().dropna()
+        opens = _extract_col(data, "Open")
+        highs = _extract_col(data, "High")
+        lows = _extract_col(data, "Low")
+        closes = _extract_col(data, "Close").dropna()
+        volumes = _extract_col(data, "Volume")
+
         mm20 = closes.rolling(window=20).mean()
         rsi14 = compute_rsi(closes, period=14)
 
         for dt, close_val in closes.items():
             date_str = dt.strftime("%Y-%m-%d")
+            c_float = round(float(close_val), 4)
+
+            open_raw = opens.get(dt, close_val)
+            high_raw = highs.get(dt, close_val)
+            low_raw = lows.get(dt, close_val)
+            vol_raw = volumes.get(dt, None)
+
+            o_val = c_float if pd.isna(open_raw) else round(float(open_raw), 4)
+            h_val = c_float if pd.isna(high_raw) else round(float(high_raw), 4)
+            l_val = c_float if pd.isna(low_raw) else round(float(low_raw), 4)
+            v_val = None if vol_raw is None or pd.isna(vol_raw) else float(vol_raw)
+
             mm_val = None if pd.isna(mm20.loc[dt]) else round(float(mm20.loc[dt]), 4)
             rsi_val = None if pd.isna(rsi14.loc[dt]) else round(float(rsi14.loc[dt]), 2)
 
             conn.execute(
                 """
-                INSERT OR IGNORE INTO commodity_prices (symbol, date, close, mm20, rsi14)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO commodity_prices (
+                    symbol, date, open, high, low, close, volume, mm20, rsi14
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, date) DO UPDATE SET
+                    open = excluded.open,
+                    high = excluded.high,
+                    low = excluded.low,
+                    close = excluded.close,
+                    volume = excluded.volume,
+                    mm20 = excluded.mm20,
+                    rsi14 = excluded.rsi14
                 """,
-                (symbol, date_str, round(float(close_val), 4), mm_val, rsi_val),
+                (symbol, date_str, o_val, h_val, l_val, c_float, v_val, mm_val, rsi_val),
             )
 
     conn.commit()
