@@ -50,6 +50,8 @@ export default function App() {
   const [showSma, setShowSma] = useState(true);
   const [showRsi, setShowRsi] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
+  const [showCompare, setShowCompare] = useState(true);
+  const [compareData, setCompareData] = useState(null);
   const [refreshMs, setRefreshMs] = useState(60_000);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [prices, setPrices] = useState([]);
@@ -207,6 +209,16 @@ export default function App() {
   useEffect(() => {
     fetchExplanation(symbol, timeframe, selectedTs);
   }, [symbol, timeframe, selectedTs, fetchExplanation]);
+
+  useEffect(() => {
+    if (!showCompare) return;
+    fetch(
+      `${API_BASE}/api/compare?symbols=BRENT,GOLD,NATGAS&timeframe=${timeframe}&limit=120`
+    )
+      .then((res) => res.json())
+      .then((data) => setCompareData(data))
+      .catch(() => {});
+  }, [showCompare, timeframe, lastUpdated]);
 
   useEffect(() => {
     fetchNews(themeFilter, impactFilter);
@@ -440,6 +452,13 @@ export default function App() {
                   >
                     Vol
                   </button>
+                  <button
+                    type="button"
+                    className={showCompare ? "tab active" : "tab"}
+                    onClick={() => setShowCompare((v) => !v)}
+                  >
+                    Compare %
+                  </button>
                 </div>
 
                 {loading && <RefreshCw size={16} className="spin" />}
@@ -565,6 +584,31 @@ export default function App() {
                     )}
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {showCompare && compareData?.series && (
+            <div className="chart-card">
+              <div className="card-header">
+                <h2>Cross-Market Normalized ({timeframe})</h2>
+              </div>
+              <div className="kpi-grid">
+                {Object.entries(compareData.series).map(([sym, pts]) => {
+                  const last = pts.length > 0 ? pts[pts.length - 1] : null;
+                  const pct = last ? last.pct : null;
+                  return (
+                    <div key={sym} className="kpi-card">
+                      <span className="kpi-label">{sym} (normalized)</span>
+                      <strong className="kpi-value">
+                        {pct === null ? "—" : `${pct >= 0 ? "+" : ""}${pct}%`}
+                      </strong>
+                      <span className="kpi-sub">
+                        {last ? `Last: ${last.close.toFixed(2)}` : "No data"}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

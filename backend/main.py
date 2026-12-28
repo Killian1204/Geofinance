@@ -253,6 +253,7 @@ def get_alerts(
     )
     return {"alerts": [spike]}
 
+
 @app.get("/api/candles/{symbol}/explain")
 def get_candle_explanation(
     symbol: str,
@@ -271,3 +272,71 @@ def get_candle_explanation(
         )
     finally:
         conn.close()
+
+
+@app.get("/api/compare")
+def compare_commodities(
+    symbols: str = Query(default="BRENT,GOLD,NATGAS"),
+    timeframe: str = Query(default="1d", pattern="^(1m|5m|15m|1h|4h|1d)$"),
+    limit: int = Query(default=120, ge=10, le=1000),
+) -> dict:
+    requested = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    if not requested:
+        requested = ["BRENT", "GOLD", "NATGAS"]
+
+    conn = get_connection()
+    series: dict[str, list[dict]] = {}
+    try:
+        for sym in requested:
+            if timeframe == "1d":
+                rows = conn.execute(
+                    """
+                    SELECT date AS label, close
+                    FROM commodity_prices
+                    WHERE symbol = ?
+                    ORDER BY date DESC
+                    LIMIT ?
+                    """,
+                    (sym, limit),
+                ).fetchall()
+            else:
+                if not _table_exists(conn, "prices_intraday"):
+                    series[sym] = []
+                    continue
+                rows = conn.execute(
+                    """
+                    SELECT datetime_utc AS label, close
+                    FROM prices_intraday
+                    WHERE symbol = ? AND timeframe = ?
+                    ORDER BY ts DESC
+                    LIMIT ?
+                    """,
+                    (sym, timeframe, limit),
+                ).fetchall()
+
+            ordered = [dict(r) for r in reversed(rows)]
+            if not ordered:
+                series[sym] = []
+                continue
+
+            base = float(ordered[0]["close"])
+            if base <= 0:
+                series[sym] = []
+                continue
+
+            series[sym] = [
+                {
+                    "label": r["label"],
+                    "close": float(r["close"]),
+                    "pct": round(((float(r["close"]) - base) / base) * 100.0, 2),
+                }
+                for r in ordered
+            ]
+    finally:
+        conn.close()
+
+    return {
+        "timeframe": timeframe,
+        "limit": limit,
+        "series": series,
+    }
