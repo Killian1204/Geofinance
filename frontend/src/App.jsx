@@ -1,15 +1,5 @@
 import CandlestickChart from "./CandlestickChart";
 import { useEffect, useMemo, useState } from "react";
-import {
-  ResponsiveContainer,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-  ReferenceLine,
-} from "recharts";
 import { Activity, Newspaper, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
 import "./App.css";
 
@@ -45,6 +35,8 @@ export default function App() {
   const [symbol, setSymbol] = useState("BRENT");
   const [timeframe, setTimeframe] = useState("1d");
   const [unsupportedTimeframe, setUnsupportedTimeframe] = useState(false);
+  const [showSma, setShowSma] = useState(true);
+  const [showRsi, setShowRsi] = useState(true);
   const [prices, setPrices] = useState([]);
   const [news, setNews] = useState([]);
   const [alertSpike, setAlertSpike] = useState(null);
@@ -73,7 +65,10 @@ export default function App() {
         if (sortBy === "impact_desc") {
           return (impactRank[b.impact] || 0) - (impactRank[a.impact] || 0);
         }
-        return new Date(b.published_at || b.published) - new Date(a.published_at || a.published);
+        return (
+          new Date(b.published_at || b.published) -
+          new Date(a.published_at || a.published)
+        );
       });
   }, [news, themeFilter, impactFilter, search, sortBy]);
 
@@ -92,6 +87,10 @@ export default function App() {
     a.download = `${sym.toLowerCase()}_${timeframe}_metrics.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  function handleAlertClick() {
+    setThemeFilter((prev) => (prev === "geopolitics" ? "" : "geopolitics"));
   }
 
   useEffect(() => {
@@ -161,13 +160,15 @@ export default function App() {
   const formatDelta = (val) =>
     val === null ? "—" : `${Number(val) >= 0 ? "+" : ""}${val}%`;
 
+  const isGeoFilterActive = themeFilter === "geopolitics";
+
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">
           <Activity size={20} />
           <h1>geofinance</h1>
-          <span className="badge">Dashboard v0.4</span>
+          <span className="badge">Dashboard v0.5</span>
         </div>
 
         <div className="selector">
@@ -195,14 +196,27 @@ export default function App() {
       </header>
 
       {alertSpike && (
-        <div className={`alert-banner ${alertSpike.triggered ? "alert-active" : "alert-calm"}`}>
+        <button
+          type="button"
+          onClick={handleAlertClick}
+          className={`alert-banner clickable ${
+            alertSpike.triggered ? "alert-active" : "alert-calm"
+          } ${isGeoFilterActive ? "alert-selected" : ""}`}
+        >
           <AlertTriangle size={16} />
           <span>
             {alertSpike.triggered
-              ? `Geopolitical spike detected (${alertSpike.count ?? alertSpike.hits ?? "alert"} events / ${alertSpike.window_hours ?? 24}h)`
-              : `No geopolitical spike (${alertSpike.count ?? 0} events / ${alertSpike.window_hours ?? 24}h)`}
+              ? `Geopolitical spike detected (${
+                  alertSpike.count ?? alertSpike.hits ?? "alert"
+                } events / ${alertSpike.window_hours ?? 24}h)`
+              : `No geopolitical spike (${alertSpike.count ?? 0} events / ${
+                  alertSpike.window_hours ?? 24
+                }h)`}
           </span>
-        </div>
+          <span className="alert-cta">
+            {isGeoFilterActive ? "Clear geopolitics filter" : "Filter geopolitics news"}
+          </span>
+        </button>
       )}
 
       {error && <div className="error-banner">{error}</div>}
@@ -251,8 +265,10 @@ export default function App() {
 
           <div className="chart-card">
             <div className="card-header">
-              <h2>Candlesticks ({symbol} · {timeframe})</h2>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <h2>
+                Candlesticks ({symbol} · {timeframe})
+              </h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <div className="timeframe-bar">
                   {TIMEFRAMES.map((tf) => (
                     <button
@@ -265,49 +281,41 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+
+                <div className="indicator-toggles">
+                  <button
+                    type="button"
+                    className={showSma ? "tab active" : "tab"}
+                    onClick={() => setShowSma((v) => !v)}
+                  >
+                    SMA 20
+                  </button>
+                  <button
+                    type="button"
+                    className={showRsi ? "tab active" : "tab"}
+                    onClick={() => setShowRsi((v) => !v)}
+                  >
+                    RSI 14
+                  </button>
+                </div>
+
                 {loading && <RefreshCw size={16} className="spin" />}
               </div>
             </div>
+
             <div className="chart-box">
               {unsupportedTimeframe ? (
                 <p className="empty">
                   Intraday data ({timeframe}) is not available yet. Run fetch_intraday.py or switch to 1d.
                 </p>
               ) : (
-                <CandlestickChart rows={prices} height={340} />
+                <CandlestickChart
+                  rows={prices}
+                  height={340}
+                  showSma={showSma}
+                  showRsi={showRsi}
+                />
               )}
-            </div>
-          </div>
-
-          <div className="chart-card">
-            <div className="card-header">
-              <h2>RSI 14</h2>
-            </div>
-            <div className="chart-box">
-              <ResponsiveContainer width="100%" height={180}>
-                <LineChart data={prices}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#232936" />
-                  <XAxis dataKey="date" tick={{ fill: "#8b949e", fontSize: 11 }} minTickGap={30} />
-                  <YAxis domain={[0, 100]} tick={{ fill: "#8b949e", fontSize: 11 }} />
-                  <Tooltip
-                    contentStyle={{
-                      background: "#11161f",
-                      border: "1px solid #2b3242",
-                      borderRadius: 8,
-                    }}
-                  />
-                  <ReferenceLine y={70} stroke="#ef4444" strokeDasharray="4 4" />
-                  <ReferenceLine y={30} stroke="#22c55e" strokeDasharray="4 4" />
-                  <Line
-                    type="monotone"
-                    dataKey="rsi14"
-                    stroke="#a78bfa"
-                    dot={false}
-                    strokeWidth={2}
-                    name="RSI14"
-                  />
-                </LineChart>
-              </ResponsiveContainer>
             </div>
           </div>
         </section>

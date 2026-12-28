@@ -256,3 +256,55 @@ body {
     transform: rotate(360deg);
   }
 }
+.alert-banner.clickable {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #2b3242;
+  background: #11161f;
+  color: #e5e7eb;
+  cursor: pointer;
+  margin-bottom: 12px;
+  text-align: left;
+}
+
+.alert-banner.alert-active {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(127, 29, 29, 0.25);
+}
+
+.alert-banner.alert-selected {
+  outline: 2px solid #58a6ff;
+}
+
+.alert-cta {
+  margin-left: auto;
+  font-size: 12px;
+  opacity: 0.9;
+  text-decoration: underline;
+}
+
+.indicator-toggles {
+  display: flex;
+  gap: 4px;
+}
+
+.synced-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rsi-sync-box {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  padding-top: 6px;
+}
+
+.rsi-sync-label {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-bottom: 4px;
+}
