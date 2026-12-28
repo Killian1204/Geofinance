@@ -1,4 +1,5 @@
 import CandlestickChart from "./CandlestickChart";
+import CompareChart from "./CompareChart";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -286,7 +287,7 @@ export default function App() {
         <div className="brand">
           <Activity size={20} />
           <h1>geofinance</h1>
-          <span className="badge">Dashboard v0.7</span>
+          <span className="badge">Dashboard v0.8</span>
         </div>
 
         <div className="selector">
@@ -592,7 +593,26 @@ export default function App() {
             <div className="chart-card">
               <div className="card-header">
                 <h2>Cross-Market Normalized ({timeframe})</h2>
+                {(() => {
+                  const brentPts = compareData.series.BRENT || [];
+                  const goldPts = compareData.series.GOLD || [];
+                  const brentPct = brentPts.at(-1)?.pct;
+                  const goldPct = goldPts.at(-1)?.pct;
+                  if (brentPct == null || goldPct == null) return null;
+                  const spread = (brentPct - goldPct).toFixed(2);
+                  return (
+                    <span className="pill">
+                      Spread BRENT - GOLD: {Number(spread) >= 0 ? "+" : ""}
+                      {spread}%
+                    </span>
+                  );
+                })()}
               </div>
+
+              <div className="chart-box" style={{ marginBottom: 12 }}>
+                <CompareChart seriesMap={compareData.series} height={240} />
+              </div>
+
               <div className="kpi-grid">
                 {Object.entries(compareData.series).map(([sym, pts]) => {
                   const last = pts.length > 0 ? pts[pts.length - 1] : null;

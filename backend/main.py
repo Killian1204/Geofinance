@@ -17,7 +17,7 @@ except ImportError:
 
 DB_PATH = Path(__file__).resolve().parent / "geofinance.db"
 
-app = FastAPI(title="géofinance API", version="0.4.0")
+app = FastAPI(title="géofinance API", version="0.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,9 +52,71 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
+def _compute_sma_rsi(items: list[dict[str, Any]]) -> None:
+    closes = [float(x["close"]) for x in items if x.get("close") is not None]
+    if not closes:
+        return
+
+    gains: list[float] = []
+    losses: list[float] = []
+
+    for i, item in enumerate(items):
+        if i >= 19:
+            win = closes[i - 19 : i + 1]
+            item["mm20"] = round(sum(win) / 20.0, 4)
+        else:
+            item["mm20"] = None
+
+        if i == 0:
+            item["rsi14"] = None
+            continue
+
+        delta = closes[i] - closes[i - 1]
+        gains.append(max(delta, 0.0))
+        losses.append(max(-delta, 0.0))
+        if i >= 14:
+            avg_gain = sum(gains[-14:]) / 14.0
+            avg_loss = sum(losses[-14:]) / 14.0
+            if avg_loss == 0:
+                item["rsi14"] = 100.0
+            else:
+                rs = avg_gain / avg_loss
+                item["rsi14"] = round(100.0 - (100.0 / (1.0 + rs)), 2)
+        else:
+            item["rsi14"] = None
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"status": "ok", "project": "geofinance"}
+
+
+@app.get("/api/status")
+def api_status() -> dict:
+    log_path = Path(__file__).resolve().parent / "logs" / "refresh.log"
+    last_log_line = None
+    if log_path.exists():
+        lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if lines:
+            last_log_line = lines[-1]
+
+    conn = get_connection()
+    try:
+        counts = {}
+        for tbl in ("commodity_prices", "prices_intraday", "news_articles"):
+            if _table_exists(conn, tbl):
+                counts[tbl] = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+            else:
+                counts[tbl] = 0
+    finally:
+        conn.close()
+
+    return {
+        "status": "ok",
+        "db_exists": DB_PATH.exists(),
+        "tables": counts,
+        "last_refresh_log": last_log_line,
+    }
 
 
 @app.get("/api/commodities")
@@ -123,6 +185,8 @@ def get_prices(
                 item["time"] = int(item["ts"])
                 item["date"] = item["datetime_utc"]
                 items.append(item)
+
+            _compute_sma_rsi(items)
 
             return {
                 "symbol": normalized,
