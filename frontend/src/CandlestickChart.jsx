@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
   createChart,
+  createSeriesMarkers,
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
@@ -12,12 +13,48 @@ function toChartTime(row) {
   return row.date || row.time;
 }
 
+function computeShockMarkers(rows, threshold = 45) {
+  if (!Array.isArray(rows) || rows.length < 6) return [];
+  const returns = [0];
+  for (let i = 1; i < rows.length; i++) {
+    const prev = Number(rows[i - 1].close);
+    const curr = Number(rows[i].close);
+    returns.push(prev > 0 ? (curr - prev) / prev : 0);
+  }
+
+  const markers = [];
+  for (let i = 5; i < rows.length; i++) {
+    const win = returns.slice(Math.max(1, i - 19), i + 1);
+    const mean = win.reduce((a, b) => a + b, 0) / win.length;
+    const variance =
+      win.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, win.length - 1);
+    const std = Math.sqrt(variance);
+    const z = std > 1e-12 ? (returns[i] - mean) / std : 0;
+    const score = Math.min(100, Math.abs(z) * 24);
+
+    if (score >= threshold) {
+      const isUp = returns[i] >= 0;
+      markers.push({
+        time: toChartTime(rows[i]),
+        position: isUp ? "belowBar" : "aboveBar",
+        color: isUp ? "#22c55e" : "#ef4444",
+        shape: isUp ? "arrowUp" : "arrowDown",
+        text: `z=${z.toFixed(1)}`,
+      });
+    }
+  }
+  return markers.slice(-25);
+}
+
 export default function CandlestickChart({
   rows = [],
-  height = 340,
+  height = 360,
   showSma = true,
   showRsi = true,
   showVolume = true,
+  showMarkers = true,
+  shockThreshold = 45,
+  onSelectCandle = null,
 }) {
   const priceContainerRef = useRef(null);
   const rsiContainerRef = useRef(null);
@@ -47,9 +84,7 @@ export default function CandlestickChart({
         secondsVisible: false,
         visible: !showRsi,
       },
-      crosshair: {
-        mode: 0,
-      },
+      crosshair: { mode: 0 },
     });
 
     const candleSeries = priceChart.addSeries(CandlestickSeries, {
@@ -71,6 +106,27 @@ export default function CandlestickChart({
       .filter((d) => d.time && Number.isFinite(d.close));
 
     candleSeries.setData(candles);
+
+    if (showMarkers && candles.length > 0) {
+      const markers = computeShockMarkers(rows, shockThreshold);
+      if (markers.length > 0) {
+        createSeriesMarkers(candleSeries, markers);
+      }
+    }
+
+    if (onSelectCandle) {
+      priceChart.subscribeClick((param) => {
+        if (!param.time) return;
+        const matched = rows.find((r) => String(toChartTime(r)) === String(param.time));
+        if (matched) {
+          const epoch =
+            typeof matched.ts === "number"
+              ? matched.ts
+              : Date.parse(matched.datetime_utc || matched.date) / 1000;
+          onSelectCandle(epoch, matched);
+        }
+      });
+    }
 
     if (showVolume) {
       const volumeSeries = priceChart.addSeries(HistogramSeries, {
@@ -94,22 +150,21 @@ export default function CandlestickChart({
         .map((r) => {
           const openVal = Number(r.open ?? r.close);
           const closeVal = Number(r.close);
-          const isUp = closeVal >= openVal;
           return {
             time: toChartTime(r),
             value: Number(r.volume),
-            color: isUp
-              ? "rgba(34, 197, 94, 0.35)"
-              : "rgba(239, 68, 68, 0.35)",
+            color:
+              closeVal >= openVal
+                ? "rgba(34, 197, 94, 0.35)"
+                : "rgba(239, 68, 68, 0.35)",
           };
         });
 
       volumeSeries.setData(volumeData);
     }
 
-    let smaSeries = null;
     if (showSma) {
-      smaSeries = priceChart.addSeries(LineSeries, {
+      const smaSeries = priceChart.addSeries(LineSeries, {
         color: "#f59e0b",
         lineWidth: 2,
         priceLineVisible: false,
@@ -157,9 +212,7 @@ export default function CandlestickChart({
           timeVisible: true,
           secondsVisible: false,
         },
-        crosshair: {
-          mode: 0,
-        },
+        crosshair: { mode: 0 },
       });
 
       rsiSeries = rsiChart.addSeries(LineSeries, {
@@ -246,9 +299,7 @@ export default function CandlestickChart({
     }
 
     priceChart.timeScale().fitContent();
-    if (rsiChart) {
-      rsiChart.timeScale().fitContent();
-    }
+    if (rsiChart) rsiChart.timeScale().fitContent();
 
     const observer = new ResizeObserver(() => {
       priceChart.applyOptions({ width: priceEl.clientWidth });
@@ -257,16 +308,14 @@ export default function CandlestickChart({
       }
     });
     observer.observe(priceEl);
-    if (rsiContainerRef.current) {
-      observer.observe(rsiContainerRef.current);
-    }
+    if (rsiContainerRef.current) observer.observe(rsiContainerRef.current);
 
     return () => {
       observer.disconnect();
       if (rsiChart) rsiChart.remove();
       priceChart.remove();
     };
-  }, [rows, height, showSma, showRsi, showVolume]);
+  }, [rows, height, showSma, showRsi, showVolume, showMarkers, shockThreshold, onSelectCandle]);
 
   return (
     <div className="synced-charts">

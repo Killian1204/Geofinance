@@ -1,10 +1,22 @@
 import CandlestickChart from "./CandlestickChart";
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Newspaper, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Newspaper,
+  ExternalLink,
+  RefreshCw,
+  AlertTriangle,
+} from "lucide-react";
 import "./App.css";
 
 const API_BASE = "http://127.0.0.1:8000";
 const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"];
+const REFRESH_INTERVALS = [
+  { label: "Off", ms: 0 },
+  { label: "30s", ms: 30_000 },
+  { label: "60s", ms: 60_000 },
+  { label: "5m", ms: 300_000 },
+];
 
 function pctChange(curr, prev) {
   if (!curr || !prev || !prev.close) return null;
@@ -37,9 +49,14 @@ export default function App() {
   const [unsupportedTimeframe, setUnsupportedTimeframe] = useState(false);
   const [showSma, setShowSma] = useState(true);
   const [showRsi, setShowRsi] = useState(true);
+  const [showVolume, setShowVolume] = useState(true);
+  const [refreshMs, setRefreshMs] = useState(60_000);
+  const [lastUpdated, setLastUpdated] = useState(null);
   const [prices, setPrices] = useState([]);
   const [news, setNews] = useState([]);
   const [alertSpike, setAlertSpike] = useState(null);
+  const [explanation, setExplanation] = useState(null);
+  const [selectedTs, setSelectedTs] = useState(null);
   const [themeFilter, setThemeFilter] = useState("");
   const [impactFilter, setImpactFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -73,7 +90,16 @@ export default function App() {
   }, [news, themeFilter, impactFilter, search, sortBy]);
 
   function exportPricesCsv(sym, rows) {
-    const headers = ["date", "open", "high", "low", "close", "mm20", "rsi14"];
+    const headers = [
+      "date",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume",
+      "mm20",
+      "rsi14",
+    ];
     const lines = [
       headers.join(","),
       ...rows.map((r) =>
@@ -93,6 +119,71 @@ export default function App() {
     setThemeFilter((prev) => (prev === "geopolitics" ? "" : "geopolitics"));
   }
 
+  const handleSelectCandle = useCallback((epoch) => {
+    if (epoch !== null && epoch !== undefined && Number.isFinite(Number(epoch))) {
+      setSelectedTs(Number(epoch));
+    }
+  }, []);
+
+  const fetchPrices = useCallback(async (sym, tf, { silent = false } = {}) => {
+    if (!silent) setLoading(true);
+    setError("");
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/prices/${sym}?timeframe=${tf}&limit=240`
+      );
+      const data = await res.json();
+      setUnsupportedTimeframe(Boolean(data.unsupported_timeframe));
+      setPrices(data.items ?? data.prices ?? []);
+      setLastUpdated(new Date());
+    } catch {
+      setError(`Failed to load ${sym} prices.`);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  const fetchNews = useCallback(async (theme, impact) => {
+    const params = new URLSearchParams();
+    if (theme) params.set("theme", theme);
+    if (impact) params.set("impact", impact);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    try {
+      const res = await fetch(`${API_BASE}/api/news${qs}`);
+      const data = await res.json();
+      setNews(Array.isArray(data) ? data : []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const fetchAlerts = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/alerts?threshold=3&window_hours=24`);
+      const data = await res.json();
+      const first = Array.isArray(data?.alerts) ? data.alerts[0] : null;
+      setAlertSpike(first);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const fetchExplanation = useCallback(async (sym, tf, ts) => {
+    const qs = new URLSearchParams({ timeframe: tf, window_hours: "24" });
+    if (ts !== null && ts !== undefined) {
+      qs.set("ts", String(ts));
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/candles/${sym}/explain?${qs.toString()}`
+      );
+      const data = await res.json();
+      setExplanation(data);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   useEffect(() => {
     fetch(`${API_BASE}/api/commodities`)
       .then((res) => res.json())
@@ -106,39 +197,54 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setLoading(true);
-    setError("");
-    fetch(`${API_BASE}/api/prices/${symbol}?timeframe=${timeframe}&limit=240`)
-      .then((res) => res.json())
-      .then((data) => {
-        setUnsupportedTimeframe(Boolean(data.unsupported_timeframe));
-        setPrices(data.items ?? data.prices ?? []);
-      })
-      .catch(() => setError(`Failed to load ${symbol} prices.`))
-      .finally(() => setLoading(false));
+    setSelectedTs(null);
   }, [symbol, timeframe]);
 
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (themeFilter) params.set("theme", themeFilter);
-    if (impactFilter) params.set("impact", impactFilter);
-    const qs = params.toString() ? `?${params.toString()}` : "";
-
-    fetch(`${API_BASE}/api/news${qs}`)
-      .then((res) => res.json())
-      .then((data) => setNews(Array.isArray(data) ? data : []))
-      .catch(() => {});
-  }, [themeFilter, impactFilter]);
+    fetchPrices(symbol, timeframe);
+  }, [symbol, timeframe, fetchPrices]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/alerts?threshold=3&window_hours=24`)
-      .then((res) => res.json())
-      .then((data) => {
-        const first = Array.isArray(data?.alerts) ? data.alerts[0] : null;
-        setAlertSpike(first);
-      })
-      .catch(() => {});
-  }, [news.length]);
+    fetchExplanation(symbol, timeframe, selectedTs);
+  }, [symbol, timeframe, selectedTs, fetchExplanation]);
+
+  useEffect(() => {
+    fetchNews(themeFilter, impactFilter);
+  }, [themeFilter, impactFilter, fetchNews]);
+
+  useEffect(() => {
+    fetchAlerts();
+  }, [news.length, fetchAlerts]);
+
+  useEffect(() => {
+    if (!refreshMs) return;
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      fetchPrices(symbol, timeframe, { silent: true });
+      fetchExplanation(symbol, timeframe, selectedTs);
+      fetchNews(themeFilter, impactFilter);
+      fetchAlerts();
+    }, refreshMs);
+    return () => clearInterval(id);
+  }, [
+    refreshMs,
+    symbol,
+    timeframe,
+    selectedTs,
+    themeFilter,
+    impactFilter,
+    fetchPrices,
+    fetchExplanation,
+    fetchNews,
+    fetchAlerts,
+  ]);
+
+  const handleManualRefresh = () => {
+    fetchPrices(symbol, timeframe);
+    fetchExplanation(symbol, timeframe, selectedTs);
+    fetchNews(themeFilter, impactFilter);
+    fetchAlerts();
+  };
 
   const latest = prices.length > 0 ? prices[prices.length - 1] : null;
   const prev1d = prices.length > 1 ? prices[prices.length - 2] : null;
@@ -168,10 +274,33 @@ export default function App() {
         <div className="brand">
           <Activity size={20} />
           <h1>geofinance</h1>
-          <span className="badge">Dashboard v0.5</span>
+          <span className="badge">Dashboard v0.7</span>
         </div>
 
         <div className="selector">
+          <select
+            value={refreshMs}
+            onChange={(e) => setRefreshMs(Number(e.target.value))}
+            className="filter-select"
+            aria-label="Auto-refresh interval"
+            title="Auto-refresh interval"
+          >
+            {REFRESH_INTERVALS.map((opt) => (
+              <option key={opt.label} value={opt.ms}>
+                Auto: {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn"
+            onClick={handleManualRefresh}
+            title="Refresh now"
+          >
+            <RefreshCw size={14} className={loading ? "spin" : ""} />
+          </button>
+
           <button
             type="button"
             className="btn"
@@ -180,6 +309,7 @@ export default function App() {
           >
             Export CSV
           </button>
+
           {(commodities.length > 0
             ? commodities
             : [{ symbol: "BRENT" }, { symbol: "GOLD" }, { symbol: "NATGAS" }]
@@ -267,6 +397,12 @@ export default function App() {
             <div className="card-header">
               <h2>
                 Candlesticks ({symbol} · {timeframe})
+                {lastUpdated && (
+                  <span className="updated-at">
+                    {" "}
+                    · {lastUpdated.toLocaleTimeString()}
+                  </span>
+                )}
               </h2>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <div className="timeframe-bar">
@@ -297,6 +433,13 @@ export default function App() {
                   >
                     RSI 14
                   </button>
+                  <button
+                    type="button"
+                    className={showVolume ? "tab active" : "tab"}
+                    onClick={() => setShowVolume((v) => !v)}
+                  >
+                    Vol
+                  </button>
                 </div>
 
                 {loading && <RefreshCw size={16} className="spin" />}
@@ -311,13 +454,120 @@ export default function App() {
               ) : (
                 <CandlestickChart
                   rows={prices}
-                  height={340}
+                  height={360}
                   showSma={showSma}
                   showRsi={showRsi}
+                  showVolume={showVolume}
+                  showMarkers={true}
+                  shockThreshold={45}
+                  onSelectCandle={handleSelectCandle}
                 />
               )}
             </div>
           </div>
+
+          {explanation?.found && (
+            <div className="chart-card inspector-card">
+              <div className="card-header">
+                <h2>Event Inspector — {explanation.candle.datetime}</h2>
+                <div className="inspector-pills">
+                  <span className="pill">Return: {explanation.candle.return_pct}%</span>
+                  <span className="pill">Z-score: {explanation.candle.z_score}</span>
+                  <span className="pill">ATR x{explanation.candle.atr_ratio}</span>
+                  {explanation.candle.rvol != null && (
+                    <span className="pill">RVOL x{explanation.candle.rvol}</span>
+                  )}
+                  <span className="pill impact-high">
+                    Shock {explanation.candle.shock_score}/100
+                  </span>
+                </div>
+              </div>
+
+              {explanation.top_shocks?.length > 0 && (
+                <div className="shock-strip">
+                  <span className="kpi-label">Top shocks:</span>
+                  {explanation.top_shocks.map((s) => (
+                    <button
+                      key={String(s.time)}
+                      type="button"
+                      className={
+                        String(selectedTs) === String(s.epoch) ? "tab active" : "tab"
+                      }
+                      onClick={() => setSelectedTs(s.epoch)}
+                    >
+                      {String(s.time).slice(0, 16)} ({s.return_pct > 0 ? "+" : ""}
+                      {s.return_pct}%, z={s.z_score})
+                    </button>
+                  ))}
+                  {selectedTs !== null && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setSelectedTs(null)}
+                    >
+                      Latest
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="inspector-grid">
+                <div>
+                  <h3>Hypothèses causales</h3>
+                  <ul className="hypothesis-list">
+                    {explanation.hypotheses?.map((h) => (
+                      <li key={h.driver}>
+                        <strong>{h.confidence_pct}%</strong> — <span>{h.driver}</span>
+                        <small>{h.rationale}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div>
+                  <h3>Catalyseurs calendrier</h3>
+                  <div className="evidence-list">
+                    {explanation.calendar_catalysts?.length ? (
+                      explanation.calendar_catalysts.map((c) => (
+                        <div key={`${c.code}-${c.event_utc}`} className="evidence-item">
+                          <span>{c.title}</span>
+                          <small>
+                            {c.event_utc} · Δ {c.delta_hours}h · {c.theme}
+                            {c.symbol_match ? " · match" : ""}
+                          </small>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="empty">Aucun catalyseur calendrier proche.</p>
+                    )}
+                  </div>
+
+                  <h3 style={{ marginTop: 12 }}>Preuves (News proches)</h3>
+                  <div className="evidence-list">
+                    {explanation.evidence_news?.length ? (
+                      explanation.evidence_news.map((n) => (
+                        <a
+                          key={n.id}
+                          href={n.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="evidence-item"
+                        >
+                          <span>{n.title}</span>
+                          <small>
+                            {n.theme} · {n.impact}
+                            {n.delta_hours != null ? ` · Δ ${n.delta_hours}h` : ""}
+                          </small>
+                        </a>
+                      ))
+                    ) : (
+                      <p className="empty">Aucun article rattaché à cette fenêtre.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
         <aside className="news-panel">
