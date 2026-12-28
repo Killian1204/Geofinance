@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import {
   createChart,
   CandlestickSeries,
+  HistogramSeries,
   LineSeries,
 } from "lightweight-charts";
 
@@ -16,6 +17,7 @@ export default function CandlestickChart({
   height = 340,
   showSma = true,
   showRsi = true,
+  showVolume = true,
 }) {
   const priceContainerRef = useRef(null);
   const rsiContainerRef = useRef(null);
@@ -35,7 +37,10 @@ export default function CandlestickChart({
         vertLines: { color: "rgba(148, 163, 184, 0.12)" },
         horzLines: { color: "rgba(148, 163, 184, 0.12)" },
       },
-      rightPriceScale: { borderColor: "rgba(148, 163, 184, 0.2)" },
+      rightPriceScale: {
+        borderColor: "rgba(148, 163, 184, 0.2)",
+        scaleMargins: { top: 0.08, bottom: showVolume ? 0.26 : 0.08 },
+      },
       timeScale: {
         borderColor: "rgba(148, 163, 184, 0.2)",
         timeVisible: true,
@@ -67,6 +72,41 @@ export default function CandlestickChart({
 
     candleSeries.setData(candles);
 
+    if (showVolume) {
+      const volumeSeries = priceChart.addSeries(HistogramSeries, {
+        priceFormat: { type: "volume" },
+        priceScaleId: "volume",
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+
+      priceChart.priceScale("volume").applyOptions({
+        scaleMargins: { top: 0.8, bottom: 0 },
+      });
+
+      const volumeData = rows
+        .filter(
+          (r) =>
+            r.volume !== null &&
+            r.volume !== undefined &&
+            Number.isFinite(Number(r.volume))
+        )
+        .map((r) => {
+          const openVal = Number(r.open ?? r.close);
+          const closeVal = Number(r.close);
+          const isUp = closeVal >= openVal;
+          return {
+            time: toChartTime(r),
+            value: Number(r.volume),
+            color: isUp
+              ? "rgba(34, 197, 94, 0.35)"
+              : "rgba(239, 68, 68, 0.35)",
+          };
+        });
+
+      volumeSeries.setData(volumeData);
+    }
+
     let smaSeries = null;
     if (showSma) {
       smaSeries = priceChart.addSeries(LineSeries, {
@@ -77,7 +117,12 @@ export default function CandlestickChart({
       });
 
       const smaData = rows
-        .filter((r) => r.mm20 !== null && r.mm20 !== undefined && Number.isFinite(Number(r.mm20)))
+        .filter(
+          (r) =>
+            r.mm20 !== null &&
+            r.mm20 !== undefined &&
+            Number.isFinite(Number(r.mm20))
+        )
         .map((r) => ({
           time: toChartTime(r),
           value: Number(r.mm20),
@@ -141,14 +186,18 @@ export default function CandlestickChart({
       });
 
       const rsiData = rows
-        .filter((r) => r.rsi14 !== null && r.rsi14 !== undefined && Number.isFinite(Number(r.rsi14)))
+        .filter(
+          (r) =>
+            r.rsi14 !== null &&
+            r.rsi14 !== undefined &&
+            Number.isFinite(Number(r.rsi14))
+        )
         .map((r) => ({
           time: toChartTime(r),
           value: Number(r.rsi14),
         }));
       rsiSeries.setData(rsiData);
 
-      // Synchronisation du zoom / défilement horizontal
       priceChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         if (syncingRange || !range || !rsiChart) return;
         syncingRange = true;
@@ -163,7 +212,6 @@ export default function CandlestickChart({
         syncingRange = false;
       });
 
-      // Synchronisation du crosshair
       priceChart.subscribeCrosshairMove((param) => {
         if (syncingCrosshair || !rsiChart || !rsiSeries) return;
         syncingCrosshair = true;
@@ -186,7 +234,11 @@ export default function CandlestickChart({
         } else {
           const candlePoint = candles.find((d) => d.time === param.time);
           if (candlePoint) {
-            priceChart.setCrosshairPosition(candlePoint.close, param.time, candleSeries);
+            priceChart.setCrosshairPosition(
+              candlePoint.close,
+              param.time,
+              candleSeries
+            );
           }
         }
         syncingCrosshair = false;
@@ -214,7 +266,7 @@ export default function CandlestickChart({
       if (rsiChart) rsiChart.remove();
       priceChart.remove();
     };
-  }, [rows, height, showSma, showRsi]);
+  }, [rows, height, showSma, showRsi, showVolume]);
 
   return (
     <div className="synced-charts">

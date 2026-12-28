@@ -308,3 +308,8 @@ body {
   color: #9ca3af;
   margin-bottom: 4px;
 }
+.updated-at {
+  font-size: 12px;
+  font-weight: 400;
+  color: #9ca3af;
+}
