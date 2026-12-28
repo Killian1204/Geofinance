@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ResponsiveContainer,
   LineChart,
@@ -47,6 +47,49 @@ export default function App() {
   const [impactFilter, setImpactFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+const [sortBy, setSortBy] = useState("date_desc"); // "date_desc" | "impact_desc"
+
+const impactRank = { high: 3, medium: 2, low: 1 };
+
+const filteredNews = useMemo(() => {
+  const q = search.trim().toLowerCase();
+  return [...news]
+    .filter((item) => {
+      const matchTheme = !themeFilter || item.theme === themeFilter;
+      const matchImpact = !impactFilter || item.impact === impactFilter;
+      const matchQuery =
+        !q ||
+        item.title?.toLowerCase().includes(q) ||
+        item.summary?.toLowerCase().includes(q);
+      return matchTheme && matchImpact && matchQuery;
+    })
+    .sort((a, b) => {
+      if (sortBy === "impact_desc") {
+        return (impactRank[b.impact] || 0) - (impactRank[a.impact] || 0);
+      }
+      return new Date(b.published_at) - new Date(a.published_at);
+    });
+}, [news, themeFilter, impactFilter, search, sortBy]);
+
+
+function exportPricesCsv(symbol, rows) {
+  const headers = ["date", "close", "sma20", "rsi14", "vol_5d", "vol_20d"];
+  const lines = [
+    headers.join(","),
+    ...rows.map((r) =>
+      headers.map((h) => JSON.stringify(r[h] ?? "")).join(",")
+    ),
+  ];
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${symbol.toLowerCase()}_metrics.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 
   useEffect(() => {
     fetch(`${API_BASE}/api/commodities`)
@@ -104,6 +147,7 @@ export default function App() {
 
   return (
     <div className="app">
+
       <header className="topbar">
         <div className="brand">
           <Activity size={20} />
@@ -111,7 +155,15 @@ export default function App() {
           <span className="badge">Dashboard v0.3</span>
         </div>
 
-        <div className="selector">
+        <div className="selector"> 
+             <button
+        type="button"
+        className="btn"
+        onClick={() => exportPricesCsv(symbol, prices)}
+        disabled={!prices?.length}
+      >
+        Export CSV
+      </button>
           {(commodities.length > 0
             ? commodities
             : [{ symbol: "BRENT" }, { symbol: "GOLD" }, { symbol: "NATGAS" }]
@@ -277,12 +329,35 @@ export default function App() {
             </div>
           </div>
 
-          <div className="news-list">
-            {news.length === 0 ? (
-              <p className="empty">No articles match these filters.</p>
-            ) : (
-              news.map((item) => (
-                <article key={item.id} className="news-card">
+                <div className="news-toolbar">
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search news..."
+        />
+
+        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+          <option value="date_desc">Newest first</option>
+          <option value="impact_desc">Highest impact</option>
+        </select>
+      </div>
+
+      <div className="news-list">
+        {filteredNews.length === 0 ? (
+          <p className="empty">No articles match these filters.</p>
+        ) : (
+          filteredNews.map((item) => (
+            <article key={item.id} className="news-card">
+              <div className="news-meta">
+                <span className="pill">{item.theme}</span>
+                <span className={`pill impact-${item.impact}`}>{item.impact}</span>
+                <span className="source">{item.source}</span>
+              </div>
+              <h3>{item.title}</h3>
+              <p>{item.summary}</p>
+              {/* garde la suite de ta carte (ex. lien Read more) */}
+
                   <div className="news-meta">
                     <span className="pill">{item.theme}</span>
                     <span className={`pill impact-${item.impact}`}>{item.impact}</span>
