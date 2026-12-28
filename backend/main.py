@@ -10,6 +10,11 @@ try:
 except ImportError:
     from alerts import compute_geopolitical_spike
 
+try:
+    from backend.attribution import explain_candle
+except ImportError:
+    from attribution import explain_candle
+
 DB_PATH = Path(__file__).resolve().parent / "geofinance.db"
 
 app = FastAPI(title="géofinance API", version="0.4.0")
@@ -247,3 +252,22 @@ def get_alerts(
         geopolitics_only=geopolitics_only,
     )
     return {"alerts": [spike]}
+
+@app.get("/api/candles/{symbol}/explain")
+def get_candle_explanation(
+    symbol: str,
+    timeframe: str = Query(default="1d", pattern="^(1m|5m|15m|1h|4h|1d)$"),
+    ts: Optional[float] = Query(default=None),
+    window_hours: int = Query(default=24, ge=1, le=168),
+) -> dict:
+    conn = get_connection()
+    try:
+        return explain_candle(
+            conn=conn,
+            symbol=symbol,
+            timeframe=timeframe,
+            ts=ts,
+            window_hours=window_hours,
+        )
+    finally:
+        conn.close()
